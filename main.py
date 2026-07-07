@@ -1,76 +1,111 @@
 import asyncio
+import queue
+
+import sounddevice as sd
 import websockets
 
-# Server port
+# ------------------------------------------------------------------
+# Configuration
+# ------------------------------------------------------------------
+
 PORT = 8765
 
+SAMPLE_RATE = 16000
 
-class AudioSession:
-    def __init__(self):
-        self.packet_count = 0
-        self.total_bytes = 0
+CHANNELS = 1
 
-    def on_packet(self, data: bytes):
-        self.packet_count += 1
-        self.total_bytes += len(data)
-    
-    @property
-    def total_kb(self):
+BLOCK_SIZE = 512
 
-        return self.total_bytes / 1024.0
+# ------------------------------------------------------------------
+# Audio Queue
+# ------------------------------------------------------------------
+
+audio_queue = queue.Queue(maxsize=100)
+
+# ------------------------------------------------------------------
+# Audio Output Callback
+# ------------------------------------------------------------------
 
 
-# Called whenever a new client connects
-async def handle_client(websocket):
+def audio_callback(outdata, frames, time, status):
 
-    # Print client information
-    print(f"Client Connected : {websocket.remote_address}")
-    audio_session = AudioSession()
+    if status:
+        print(status)
 
     try:
 
-        # Process messages until the client disconnects
+        # Get one PCM frame
+        data = audio_queue.get_nowait()
+
+        # Copy into output buffer
+        outdata[:] = data
+
+    except queue.Empty:
+
+        # Play silence
+        outdata.fill(0)
+
+
+# ------------------------------------------------------------------
+# WebSocket Client
+# ------------------------------------------------------------------
+
+
+async def handle_client(websocket):
+
+    print(f"Client Connected : {websocket.remote_address}")
+
+    try:
+
         async for message in websocket:
 
-            # Binary message
             if isinstance(message, bytes):
 
-                # hex_data = " ".join(f"{byte:02X}" for byte in message[:16])
-                # print(f"Binary Received : {len(message)} bytes")
-                # print(f"First Bytes : {hex_data}")
-                audio_session.on_packet(message)
-                
-                print(f"Packet {audio_session.packet_count} : {len(message)} bytes")
-                
-                # Echo the same binary data back
-                await websocket.send(message)
+                import numpy as np
 
-            # Text message
+                # Convert raw bytes to int16 PCM
+                pcm = np.frombuffer(message, dtype=np.int16)
+
+                try:
+
+                    audio_queue.put_nowait(pcm.reshape(-1, 1))
+
+                except queue.Full:
+                    pass
+
             else:
 
-                print(f"Text Received : {message}")
-
-                # Echo the text back
-                await websocket.send(f"Echo : {message}")
+                print(message)
 
     except websockets.ConnectionClosed:
 
         print("Client Disconnected")
 
 
-# Main entry point
+# ------------------------------------------------------------------
+# Main
+# ------------------------------------------------------------------
+
+
 async def main():
 
-    # Start WebSocket server
+    stream = sd.OutputStream(
+        samplerate=SAMPLE_RATE,
+        channels=CHANNELS,
+        dtype='int16',
+        blocksize=BLOCK_SIZE,
+        callback=audio_callback
+    )
+
+    stream.start()
+
     async with websockets.serve(handle_client, "0.0.0.0", PORT):
 
-        print(f"WebSocket Server Running on ws://0.0.0.0:{PORT}")
+        print(f"Listening on ws://0.0.0.0:{PORT}")
 
-        # Run forever
         await asyncio.Future()
 
 
-# Start asyncio event loop
 if __name__ == "__main__":
 
     asyncio.run(main())
