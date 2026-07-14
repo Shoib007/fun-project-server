@@ -64,7 +64,10 @@ async def handle_client(websocket):
                 import numpy as np
 
                 # Convert raw bytes to int16 PCM
+                # pcm = np.frombuffer(message, dtype=np.int16)
+                GAIN = 3.0
                 pcm = np.frombuffer(message, dtype=np.int16)
+                pcm = np.clip(pcm.astype(np.int32) * GAIN, -32768, 32767).astype(np.int16)
 
                 try:
 
